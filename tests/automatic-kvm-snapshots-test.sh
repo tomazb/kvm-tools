@@ -4,8 +4,14 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT_DIR/scripts/automatic-kvm-snapshots.sh"
 
+declare -a TEMP_DIRS=()
 tests_run=0
 tests_failed=0
+
+cleanup() {
+  ((${#TEMP_DIRS[@]} == 0)) || rm -rf "${TEMP_DIRS[@]}"
+}
+trap cleanup EXIT
 
 fail() {
   printf 'not ok - %s\n' "$1" >&2
@@ -47,7 +53,17 @@ create_fake_commands() {
 
   cat >"$fake_bin/date" <<'FAKE_DATE'
 #!/usr/bin/env bash
-printf '2026_06_29_120000+0200\n'
+case "$*" in
+  "-u +%Y_%m_%d_%H%M%SZ")
+    printf '2026_06_29_100000Z\n'
+    ;;
+  "+%Y_%m_%d_%H%M%S%z")
+    printf '2026_06_29_120000+0200\n'
+    ;;
+  *)
+    printf '2026-06-29T12:00:00+0200\n'
+    ;;
+esac
 FAKE_DATE
   chmod +x "$fake_bin/date"
 
@@ -138,6 +154,7 @@ FAKE_VIRSH
 
 setup_fake_libvirt() {
   TEST_DIR=$(mktemp -d)
+  TEMP_DIRS+=("$TEST_DIR")
   FAKE_BIN="$TEST_DIR/bin"
   STATE_DIR="$TEST_DIR/state"
   VIRSH_LOG_FILE="$TEST_DIR/virsh.log"
@@ -160,12 +177,12 @@ run_snapshot_script() {
 test_shell_hygiene() {
   [[ "$(head -n 1 "$SCRIPT")" == '#!/usr/bin/env bash' ]] || return 1
   [[ -x "$SCRIPT" ]] || return 1
+  command -v shellcheck >/dev/null 2>&1 || return 0
   shellcheck "$SCRIPT"
 }
 
 test_creates_snapshot_before_pruning_old_snapshots() {
   setup_fake_libvirt
-  trap 'rm -rf "$TEST_DIR"' RETURN
 
   printf '%s\n' AlmaLinux-VM1 AlmaLinux-VM2 Unlisted-VM >"$STATE_DIR/vms"
   printf '%s\n' \
@@ -178,16 +195,15 @@ test_creates_snapshot_before_pruning_old_snapshots() {
 
   mapfile -t operations <"$VIRSH_LOG_FILE"
   [[ "${#operations[@]}" -ge 2 ]] || return 1
-  [[ "${operations[0]}" == "create AlmaLinux-VM1 cronjob_2026_06_29_120000+0200" ]] || return 1
+  [[ "${operations[0]}" == "create AlmaLinux-VM1 cronjob_2026_06_29_100000Z" ]] || return 1
   [[ "${operations[1]}" == "delete AlmaLinux-VM1 cronjob_2026_06_26" ]] || return 1
-  assert_contains 'cronjob_2026_06_29_120000+0200' "$STATE_DIR/snapshots_AlmaLinux-VM1" || return 1
+  assert_contains 'cronjob_2026_06_29_100000Z' "$STATE_DIR/snapshots_AlmaLinux-VM1" || return 1
   [[ "$(wc -l <"$STATE_DIR/snapshots_AlmaLinux-VM1")" -eq 3 ]] || return 1
   assert_not_contains 'Unlisted-VM' "$VIRSH_LOG_FILE"
 }
 
 test_reports_failure_but_continues_with_other_vms() {
   setup_fake_libvirt
-  trap 'rm -rf "$TEST_DIR"' RETURN
 
   printf '%s\n' AlmaLinux-VM1 AlmaLinux-VM2 >"$STATE_DIR/vms"
   : >"$STATE_DIR/snapshots_AlmaLinux-VM1"
@@ -197,14 +213,27 @@ test_reports_failure_but_continues_with_other_vms() {
     return 1
   fi
 
-  assert_contains 'create AlmaLinux-VM1 cronjob_2026_06_29_120000+0200' "$VIRSH_LOG_FILE" || return 1
-  assert_contains 'create AlmaLinux-VM2 cronjob_2026_06_29_120000+0200' "$VIRSH_LOG_FILE" || return 1
-  assert_contains 'failed to create snapshot cronjob_2026_06_29_120000+0200 for AlmaLinux-VM1' "$OUTPUT_FILE"
+  assert_contains 'create AlmaLinux-VM1 cronjob_2026_06_29_100000Z' "$VIRSH_LOG_FILE" || return 1
+  assert_contains 'create AlmaLinux-VM2 cronjob_2026_06_29_100000Z' "$VIRSH_LOG_FILE" || return 1
+  assert_contains 'failed to create snapshot cronjob_2026_06_29_100000Z for AlmaLinux-VM1' "$OUTPUT_FILE"
+}
+
+test_lock_file_is_not_truncated() {
+  setup_fake_libvirt
+
+  printf '%s\n' AlmaLinux-VM1 >"$STATE_DIR/vms"
+  : >"$STATE_DIR/snapshots_AlmaLinux-VM1"
+  printf 'existing lock metadata\n' >"$TEST_DIR/automatic-kvm-snapshots.lock"
+
+  run_snapshot_script
+
+  assert_contains 'existing lock metadata' "$TEST_DIR/automatic-kvm-snapshots.lock"
 }
 
 run_test "shell hygiene" test_shell_hygiene
 run_test "creates snapshots before pruning old snapshots" test_creates_snapshot_before_pruning_old_snapshots
 run_test "reports failures but continues with other VMs" test_reports_failure_but_continues_with_other_vms
+run_test "lock file is not truncated" test_lock_file_is_not_truncated
 
 printf '\n%d tests, %d failures\n' "$tests_run" "$tests_failed"
 [[ "$tests_failed" -eq 0 ]]

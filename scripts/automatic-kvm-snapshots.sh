@@ -45,7 +45,7 @@ take_lock() {
   lock_dir=$(dirname "$LOCK_FILE")
   [[ -d "$lock_dir" ]] || die "lock directory does not exist: $lock_dir"
 
-  exec 9>"$LOCK_FILE" || die "unable to open lock file: $LOCK_FILE"
+  exec 9>>"$LOCK_FILE" || die "unable to open lock file: $LOCK_FILE"
   "$FLOCK_BIN" -n 9 || die "another snapshot run is already active"
 }
 
@@ -192,7 +192,7 @@ backup_vm() {
 snapshot_name_for_run() {
   local timestamp
 
-  if ! timestamp=$("$DATE_BIN" '+%Y_%m_%d_%H%M%S%z'); then
+  if ! timestamp=$("$DATE_BIN" -u '+%Y_%m_%d_%H%M%SZ'); then
     die "failed to generate snapshot timestamp"
   fi
 

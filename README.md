@@ -42,10 +42,10 @@ Runtime behavior can be adjusted with environment variables:
 | `FLOCK_BIN` | `flock` | Path or command name for `flock`. |
 | `DATE_BIN` | `date` | Path or command name for `date`. |
 
-Snapshot names use the format:
+Snapshot names use the UTC format:
 
 ```text
-cronjob_YYYY_MM_DD_HHMMSS+ZZZZ
+cronjob_YYYY_MM_DD_HHMMSSZ
 ```
 
 ## Usage
